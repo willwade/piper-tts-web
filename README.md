@@ -45,6 +45,23 @@ audio.play();
 // as seen in /example with Web Worker
 ```
 
+### `predictPhonemes({ phones, voiceId, sampleRate? })`
+
+Synthesizes speech by passing **voice-specific phoneme tokens** directly to the model,
+skipping the text → phonemizer pipeline.
+
+```ts
+const wav = await tts.predictPhonemes({
+  voiceId: "en_US-lessac-medium",
+  phones: ["HH","AH0","L","OW1","W","ER1","L","D"], // HELLO WORLD
+});
+```
+
+Notes
+ - phones must match the current voice’s phoneme_id_map.
+ - For IPA/X-SAMPA/SAPI inputs, convert to the voice’s tokens before calling.
+ - Falls back to the voice’s sample_rate if sampleRate is omitted.
+
 
 With the initial run of the predict function you will download the model which will then be stored in your [Origin private file system](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system). You can also do this manually in advance *(recommended)*, as follows:
 ```typescript

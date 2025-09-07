@@ -1,4 +1,10 @@
-import { InferenceConfig, ProgressCallback, VoiceId } from "./types";
+import {
+  PredictOptions,
+  PredictPhonemesOptions,
+  ProgressCallback,
+  VoiceId,
+  VoiceConfig,
+} from "./types";
 import { HF_BASE, ONNX_BASE, PATH_MAP, WASM_BASE } from './fixtures';
 import { readBlob, writeBlob } from './opfs';
 import { fetchBlob } from './http.js';
@@ -36,7 +42,7 @@ export class TtsSession {
   voiceId: VoiceId = 'en_US-hfc_female-medium';
   waitReady: Promise<void> | boolean = false;
   #createPiperPhonemize?: (moduleArg?: {}) => any;
-  #modelConfig?: any;
+  #modelConfig?: VoiceConfig;
   #ort?: typeof import("onnxruntime-web");
   #ortSession?: import("onnxruntime-web").InferenceSession
   #progressCallback?: ProgressCallback;
@@ -92,7 +98,10 @@ export class TtsSession {
 
     const path = PATH_MAP[this.voiceId];
     const modelConfigBlob = await getBlob(`${HF_BASE}/${path}.json`);
-    this.#modelConfig = JSON.parse(await modelConfigBlob.text());
+    this.#modelConfig = JSON.parse(await modelConfigBlob.text()) as VoiceConfig;
+    if (!this.#modelConfig.phoneme_id_map) {
+      throw new Error(`Voice config "${this.voiceId}" missing phoneme_id_map`);
+    }
 
     const modelBlob = await getBlob(
       `${HF_BASE}/${path}`,
@@ -103,12 +112,12 @@ export class TtsSession {
     );
   }
 
-  async predict(text: string): Promise<Blob> {
+  async predict(text: string, sampleRate?: number): Promise<Blob> {
     await this.waitReady; // wait for the session to be ready
 
     const input = JSON.stringify([{ text: text.trim() }]);
 
-    const phonemeIds: string[] = await new Promise(async (resolve) => {
+    const phonemeIds: number[] = await new Promise(async (resolve) => {
       const module = await this.#createPiperPhonemize!({
         print: (data: any) => {
           resolve(JSON.parse(data).phoneme_ids);
@@ -117,11 +126,6 @@ export class TtsSession {
           throw new Error(message);
         },
         locateFile: (url: string) => {
-          // Local reference to data (18mb) and wasm (635kb)
-          // if (url.endsWith(".wasm")) return `${WASM_BASE}.wasm`;
-          // if (url.endsWith(".data")) return `${WASM_BASE}.data`;
-          // if (url.endsWith(".wasm")) return `${import.meta.env.DEV ? '../assets' : '.'}/piper_phonemize.wasm`;
-          // if (url.endsWith(".data")) return `${import.meta.env.DEV ? '../assets' : '.'}/piper_phonemize.data`;
           if (url.endsWith(".wasm")) return this.#wasmPaths.piperWasm;
           if (url.endsWith(".data")) return this.#wasmPaths.piperData;
           return url;
@@ -130,7 +134,7 @@ export class TtsSession {
 
       module.callMain([
         "-l",
-        this.#modelConfig.espeak.voice,
+        this.#modelConfig!.espeak.voice,
         "--input",
         input,
         "--espeak_data",
@@ -138,23 +142,40 @@ export class TtsSession {
       ]);
     });
 
+    return this.#infer(phonemeIds.map((n: any) => Number(n)), sampleRate);
+  }
+
+  async predictPhonemes(phones: string[], sampleRate?: number): Promise<Blob> {
+    await this.waitReady;
+    const map = this.#modelConfig?.phoneme_id_map;
+    if (!map) throw new Error("Voice missing phoneme_id_map");
+
+    const ids: number[] = [];
+    for (const token of phones) {
+      const id = map[token];
+      if (id == null) {
+        throw new Error(`Unknown phoneme token for voice "${this.voiceId}": ${token}`);
+      }
+      ids.push(id);
+    }
+
+    return this.#infer(ids, sampleRate);
+  }
+
+  async #infer(phonemeIds: number[], sampleRate?: number): Promise<Blob> {
     const speakerId = 0;
-    const sampleRate = this.#modelConfig.audio.sample_rate;
-    const noiseScale = this.#modelConfig.inference.noise_scale;
-    const lengthScale = this.#modelConfig.inference.length_scale;
-    const noiseW = this.#modelConfig.inference.noise_w;
+    const sr = sampleRate ?? this.#modelConfig!.audio.sample_rate;
+    const noiseScale = this.#modelConfig!.inference.noise_scale;
+    const lengthScale = this.#modelConfig!.inference.length_scale;
+    const noiseW = this.#modelConfig!.inference.noise_w;
 
     const session = this.#ortSession!;
-    const feeds = {
+    const feeds: Record<string, import("onnxruntime-web").Tensor> = {
       input: new this.#ort!.Tensor("int64", phonemeIds, [1, phonemeIds.length]),
       input_lengths: new this.#ort!.Tensor("int64", [phonemeIds.length]),
-      scales: new this.#ort!.Tensor("float32", [
-        noiseScale,
-        lengthScale,
-        noiseW,
-      ]),
+      scales: new this.#ort!.Tensor("float32", [noiseScale, lengthScale, noiseW]),
     };
-    if (Object.keys(this.#modelConfig.speaker_id_map).length) {
+    if (Object.keys(this.#modelConfig!.speaker_id_map).length) {
       Object.assign(feeds, {
         sid: new this.#ort!.Tensor("int64", [speakerId]),
       });
@@ -164,7 +185,7 @@ export class TtsSession {
       output: { data: pcm },
     } = await session.run(feeds);
 
-    return new Blob([pcm2wav(pcm as Float32Array, 1, sampleRate)], {
+    return new Blob([pcm2wav(pcm as Float32Array, 1, sr)], {
       type: "audio/x-wav",
     });
   }
@@ -175,14 +196,25 @@ export class TtsSession {
  * first, if it has not yet been saved to opfs yet.
  */
 export async function predict(
-  config: InferenceConfig,
+  config: PredictOptions,
   callback?: ProgressCallback
 ): Promise<Blob> {
   const session = new TtsSession({
     voiceId: config.voiceId,
     progress: callback,
   });
-  return session.predict(config.text);
+  return session.predict(config.text, config.sampleRate);
+}
+
+export async function predictPhonemes(
+  config: PredictPhonemesOptions,
+  callback?: ProgressCallback
+): Promise<Blob> {
+  const session = new TtsSession({
+    voiceId: config.voiceId,
+    progress: callback,
+  });
+  return session.predictPhonemes(config.phones, config.sampleRate);
 }
 
 /**

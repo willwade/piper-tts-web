@@ -32,9 +32,31 @@ export type Progress = {
   loaded: number;
 }
 
-export type InferenceConfig = {
-  text: string,
-  voiceId: VoiceId
-};
+export interface PredictOptions {
+  text: string;
+  voiceId: VoiceId;
+  sampleRate?: number;
+}
+
+export interface PredictPhonemesOptions {
+  /**
+   * Array of voice-specific phoneme tokens, exactly as defined in the
+   * loaded voice's `phoneme_id_map`.
+   */
+  phones: string[];
+  voiceId: VoiceId;
+  sampleRate?: number;
+}
+
+export interface VoiceConfig {
+  id?: string;
+  audio: { sample_rate: number };
+  inference: { noise_scale: number; length_scale: number; noise_w: number };
+  speaker_id_map: Record<string, number>;
+  phoneme_id_map: Record<string, number>;
+  espeak: { voice: string };
+}
+
+export type InferenceConfig = PredictOptions;
 
 export type ProgressCallback = (progress: Progress) => void;

@@ -77,5 +77,20 @@ test.describe('The inference methods', () => {
     });
 
     expect(calls.length).toBe(0);
+
+    // synthesize using phoneme tokens
+    const phonemeResult = await page.evaluate(async () => {
+      const audio = await tts.predictPhonemes({
+        voiceId: 'en_US-danny-low',
+        phones: ['HH','AH0','L','OW1','W','ER1','L','D'],
+      });
+      const arrayBuffer = await audio.arrayBuffer();
+      const { size, type } = audio;
+      return { byteLength: arrayBuffer.byteLength, size, type };
+    });
+
+    expect(phonemeResult.byteLength).toBeGreaterThan(1e3);
+    expect(phonemeResult.size).toBeGreaterThan(1e3);
+    expect(phonemeResult.type).toBe('audio/x-wav');
   });
 });
